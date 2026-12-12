@@ -668,8 +668,20 @@ bool demandeFini = false ;                  // commande 'R' reçue pendant une a
 bool autoReplay = false ;                   // 'L' : relancer une résolution 3 s après la fin
 bool pasAPas = false ;                      // 'P' : résolution coup par coup
 
+// Réglages du son pilotés par la télécommande
+bool sonActif = true ;                      // 'N' : son ON/OFF
+bool musiqueAleatoire = true ;              // 'A' : musique de fin aléatoire ON/OFF
+volatile uint8_t morceauRecu = 0 ;          // index reçu avec 'T' (rempli par le callback)
+uint8_t morceauChoisi = 0 ;                 // 'T'+i : morceau final imposé (0..6)
+
+// Noms des 7 morceaux (musique de fin de résolution) ; affichés sur le moniteur
+// série et transmis à la télécommande par une commande spéciale.
+const char *NOMS_MUS[7] = { "Big Ben", "Rule Britannia", "Ode a la joie",
+                            "Toccata BWV 565", "Passacaille BWV 582",
+                            "Air du veilleur BWV 645", "Carmina Burana" } ;
+
 // ---------------------------------------------------------------------------
-// TELECOMMANDE ESP-NOW (emetteur : M5Stack Atom Matrix)
+// TELECOMMANDE ESP-NOW (emetteur : M5Stack Atom Matrix / AtomS3)
 // ---------------------------------------------------------------------------
 // Un octet reçu = une commande :
 //   'M' = basculer mode solver <-> manuel
@@ -679,6 +691,9 @@ bool pasAPas = false ;                      // 'P' : résolution coup par coup
 //   'P' = mode pas-à-pas ON/OFF
 //   '+' = avancer d'un coup (pas-à-pas)
 //   '-' = reculer d'un coup (pas-à-pas)
+//   'N' = son ON/OFF (musique de fin + bips)
+//   'A' = musique de fin aléatoire ON/OFF
+//   'T' = choisir le morceau final (2e octet = index 0..6)
 #define CMD_AUCUN    0
 #define CMD_MODE     'M'
 #define CMD_FINI     'R'
@@ -687,6 +702,9 @@ bool pasAPas = false ;                      // 'P' : résolution coup par coup
 #define CMD_PASAPAS  'P'      // pas-à-pas ON/OFF
 #define CMD_AVANCE   '+'      // pas-à-pas : avancer d'un coup
 #define CMD_RECULE   '-'      // pas-à-pas : reculer d'un coup
+#define CMD_SON      'N'      // son ON/OFF
+#define CMD_ALEA     'A'      // musique de fin aléatoire ON/OFF
+#define CMD_MORCEAU  'T'      // choisir le morceau (2e octet = index 0..6)
 
 volatile uint8_t cmdEspNow = CMD_AUCUN ;    // rempli par le callback WiFi
 
@@ -711,8 +729,14 @@ void onEspNowRecu(const uint8_t *mac, const uint8_t *data, int len)
   {
     uint8_t c = data[0] ;
     if(c == CMD_MODE || c == CMD_FINI || c == CMD_MELANGE ||
-       c == CMD_AUTO || c == CMD_PASAPAS || c == CMD_AVANCE || c == CMD_RECULE)
+       c == CMD_AUTO || c == CMD_PASAPAS || c == CMD_AVANCE || c == CMD_RECULE ||
+       c == CMD_SON || c == CMD_ALEA)
       cmdEspNow = c ;
+    else if(c == CMD_MORCEAU && len >= 2)      // 'T' + index du morceau
+    {
+      morceauRecu = data[1] % 7 ;
+      cmdEspNow = c ;
+    }
   }
 }
 
@@ -738,18 +762,43 @@ void pousseCmd(uint8_t c) { if(nCmd < (int)sizeof(fileCmd)) fileCmd[nCmd++] = c 
 void videCmd() { nCmd = 0 ; teteCmd = 0 ; }
 #endif
 
-// Lit et efface la commande reçue (0 = aucune) ; sur PC : file de test
+// Lit et efface la commande reçue (0 = aucune) ; sur PC : file de test.
+// Les commandes de réglage du son ('N', 'A', 'T'+index) sont consommées
+// ici, de façon transparente pour tous les appelants.
 uint8_t lireCommande()
 {
+  while(true)
+  {
+    uint8_t c ;
 #ifndef ARDUINO
-  if(teteCmd >= nCmd) return 0 ;
-  return fileCmd[teteCmd++] ;
+    if(teteCmd >= nCmd) return 0 ;
+    c = fileCmd[teteCmd++] ;
 #else
-  if(cmdEspNow == CMD_AUCUN) return 0 ;
-  uint8_t c = cmdEspNow ;
-  cmdEspNow = CMD_AUCUN ;
-  return c ;
+    if(cmdEspNow == CMD_AUCUN) return 0 ;
+    c = cmdEspNow ;
+    cmdEspNow = CMD_AUCUN ;
 #endif
+    if(c == CMD_SON)
+    {
+      sonActif = !sonActif ;
+      Serial.printf("Son %s\n", sonActif ? "ON" : "OFF") ;
+      continue ;
+    }
+    if(c == CMD_ALEA)
+    {
+      musiqueAleatoire = !musiqueAleatoire ;
+      Serial.printf("Musique aleatoire %s\n", musiqueAleatoire ? "ON" : "OFF") ;
+      continue ;
+    }
+    if(c == CMD_MORCEAU)
+    {
+      morceauChoisi = morceauRecu ;
+      musiqueAleatoire = false ;
+      Serial.printf("Morceau final impose : %s\n", NOMS_MUS[morceauChoisi]) ;
+      continue ;
+    }
+    return c ;
+  }
 }
 
 
@@ -1159,13 +1208,10 @@ static_assert(sizeof(M6_NOTE)  == sizeof(M6_DUREE),  "M6") ;
 static_assert(sizeof(M7_NOTE)  == sizeof(M7_DUREE),  "M7") ;
 #endif
 
-// Joue une des 7 musiques, choisie au hasard (interruptible par BP1)
-void jouerMusiqueAleatoire()
+// Joue le morceau m (0..6), interruptible par BP1
+void jouerMusique(int m)
 {
-  static const char *NOMS_MUS[7] = { "Big Ben", "Rule Britannia", "Ode a la joie",
-                                     "Toccata BWV 565", "Passacaille BWV 582",
-                                     "Air du veilleur BWV 645", "Carmina Burana" } ;
-  int m = alea(7) ;
+  if(m < 0 || m > 6) m = 0 ;
   Serial.printf("Musique : %s\n", NOMS_MUS[m]) ;
   switch(m)
   {
@@ -1177,6 +1223,23 @@ void jouerMusiqueAleatoire()
     case 5 : jouerNotes(M6_NOTE, M6_DUREE, 21) ; break ;
     case 6 : jouerNotes(M7_NOTE, M7_DUREE, 38) ; break ;
   }
+}
+
+// Musique de fin : aléatoire, ou le morceau choisi par la télécommande
+void jouerMusiqueAleatoire()
+{
+  jouerMusique(alea(7)) ;
+}
+
+// Musique jouée quand le cube est résolu, selon les réglages du menu son :
+//   son coupé            -> silence
+//   musique aléatoire ON -> un morceau parmi 7 au hasard
+//   musique aléatoire OFF-> le morceau imposé par 'T'+index
+void jouerMusiqueFin()
+{
+  if(!sonActif) { Serial.printf("Son coupe : pas de musique.\n") ; return ; }
+  if(musiqueAleatoire) jouerMusiqueAleatoire() ;
+  else                 jouerMusique(morceauChoisi) ;
 }
 
 // ---------------------------------------------------------------------------
@@ -1275,7 +1338,7 @@ void bouclePasAPas()
         {
           init_cube_fini() ; affiche() ;
           Serial.printf("### Cube RESOLU ! ###\n") ;
-          jouerMusiqueAleatoire() ;
+          jouerMusiqueFin() ;
           if(autoReplay && !compteReboursAuto()) return ;
         }
       }
@@ -1302,7 +1365,7 @@ void bouclePasAPas()
     if(!animerMouvement(hist[i]/4, hist[i]%4, TEMPO_MS)) return ;
   init_cube_fini() ; affiche() ;
   Serial.printf("### Cube RESOLU ! ###\n") ;
-  jouerMusiqueAleatoire() ;
+  jouerMusiqueFin() ;
   attenteFinCycle() ;
 }
 
@@ -1372,7 +1435,7 @@ void cycleSolver()
   init_cube_fini() ;
   affiche() ;
   Serial.printf("### Cube RESOLU ! ###\n") ;
-  jouerMusiqueAleatoire() ;        // une musique parmi 7, au hasard
+  jouerMusiqueFin() ;              // selon le menu son (aléatoire ou morceau choisi)
   Serial.printf("BP1 = mode manuel, BP2 = nouveau melange\n") ;
   Serial.printf("Telecommande : M mode, R fini, S melange, L auto, P pas-a-pas, +/- coups\n") ;
 
