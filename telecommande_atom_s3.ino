@@ -36,10 +36,16 @@
   ============================================================================
 */
 #include <SPI.h>
-#include <Adafruit_GFX.h>
-#include <Adafruit_ST7789.h>
+// WiFi/esp_now AVANT les bibliotheques Adafruit : les tres vieilles versions
+// d'Adafruit GFX (< 1.1.0) definissent une macro "swap(a,b)" qui casse les
+// en-tetes C++ standard (<memory> -> unique_ptr.h) inclus par WiFi.h.
 #include <WiFi.h>
 #include <esp_now.h>
+#include <Adafruit_GFX.h>
+#include <Adafruit_ST7789.h>
+#ifdef swap
+#undef swap                  // neutralise la macro des vieilles versions
+#endif
 
 #define BTN       41          // bouton de l'AtomS3 (appui = LOW)
 
