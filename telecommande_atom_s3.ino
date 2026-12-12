@@ -4,8 +4,9 @@
   Liaison ESP-NOW en broadcast (le cube n'a pas besoin d'etre connu).
 
   Materiel :
-   - M5Stack AtomS3 : ecran LCD ST7789 128x128, bouton G41 (appui = LOW)
-   - Broches ecran : CS=5, DC=40, MOSI=38, SCLK=39, RST=42, retroeclairage BL=46
+   - M5Stack AtomS3 : ecran LCD GC9107 128x128, bouton G41 (appui = LOW)
+   - Bibliotheque M5GFX (inclus dans M5Unified) : brochage (MOSI=G21, SCK=G17,
+     CS=G15, DC=G33, RST=G34, retroeclairage=G16) gere automatiquement
 
   Utilisation (un seul bouton) :
    - appui COURT  (< 0,5 s) : descendre le curseur (item suivant)
@@ -35,29 +36,16 @@
     'N' son ON/OFF, 'A' musique aleatoire ON/OFF, 'T'+index morceau final.
   ============================================================================
 */
-#include <SPI.h>
-// WiFi/esp_now AVANT les bibliotheques Adafruit : les tres vieilles versions
-// d'Adafruit GFX (< 1.1.0) definissent une macro "swap(a,b)" qui casse les
-// en-tetes C++ standard (<memory> -> unique_ptr.h) inclus par WiFi.h.
 #include <WiFi.h>
 #include <esp_now.h>
-#include <Adafruit_GFX.h>
-#include <Adafruit_ST7789.h>
-#ifdef swap
-#undef swap                  // neutralise la macro des vieilles versions
-#endif
+// Ecran de l'AtomS3 : pilote GC9107 via la bibliotheque M5GFX (M5Stack).
+// M5GFX detecte automatiquement la carte, le brochage et le retroeclairage.
+#include <M5GFX.h>
 
 #define BTN       41          // bouton de l'AtomS3 (appui = LOW)
 
-// Ecran LCD ST7789 128x128 (liaison SPI logicielle, broches AtomS3)
-#define PIN_CS    5
-#define PIN_DC    40
-#define PIN_MOSI  38
-#define PIN_SCLK  39
-#define PIN_RST   42
-#define PIN_BL    46           // retroeclairage
-
-Adafruit_ST7789 tft = Adafruit_ST7789(PIN_CS, PIN_DC, PIN_MOSI, PIN_SCLK, PIN_RST) ;
+// Ecran LCD de l'AtomS3 : M5GFX gere brochage et retroeclairage automatiquement
+M5GFX tft ;
 
 uint8_t adresseBroadcast[6] = {0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF} ;
 
@@ -295,10 +283,8 @@ void setup()
 {
   Serial.begin(115200) ;
 
-  pinMode(PIN_BL, OUTPUT) ;
-  digitalWrite(PIN_BL, HIGH) ;                      // retroeclairage allume
-  tft.init(128, 128) ;
-  tft.setRotation(2) ;                              // bouton G41 en bas
+  tft.init() ;                                      // init ecran (M5GFX)
+  tft.setRotation(2) ;                              // bouton G41 en bas (0..3 si texte tourne)
   afficheEcran() ;
 
   pinMode(BTN, INPUT_PULLUP) ;                      // appui = LOW
